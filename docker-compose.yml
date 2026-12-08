@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?задайте у .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте у .env}
+      POSTGRES_DB: ${POSTGRES_DB:?задайте у .env}
+    ports:
+      - "${POSTGRES_PORT:?задайте у .env}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

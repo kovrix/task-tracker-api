@@ -1,0 +1,14 @@
+{
+  "name": "task-tracker-api",
+  "private": true,
+  "scripts": {
+    "dev": "uv run fastapi dev",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:psql": "docker compose exec db psql -U tracker -d tracker",
+    "migrate": "uv run alembic upgrade head",
+    "test": "uv run pytest",
+    "lint": "uv run ruff check .",
+    "typecheck": "uv run pyright"
+  }
+}

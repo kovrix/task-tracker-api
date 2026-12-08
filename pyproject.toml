@@ -1,0 +1,67 @@
+[project]
+name = "task-tracker-api"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [{ name = "Evgeniy Kovrukov" }]
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi[standard]>=0.165.0",
+    "limits>=5.8.0",
+    "pwdlib[argon2]>=0.4.2",
+    "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
+    "sqlalchemy[asyncio]>=2.1.9",
+]
+
+[project.scripts]
+task-tracker-api = "task_tracker_api:main"
+
+[tool.fastapi]
+entrypoint = "task_tracker_api.api:app"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.6",
+]
+[tool.ruff]
+line-length = 100
+# Автогенеровані Alembic-міграції: стиль задає шаблон, а не ми
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "G"]
+
+[tool.ruff.lint.per-file-ignores]
+# E402: conftest мусить виставити змінні оточення до імпорту застосунку
+"tests/conftest.py" = ["E402"]
+
+[tool.pyright]
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+extraPaths = ["src"]
+exclude = ["scratch", ".venv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
+fail_under = 80
+
+[tool.coverage.run]
+source = ["src/task_tracker_api"]
