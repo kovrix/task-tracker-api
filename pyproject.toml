@@ -1,7 +1,7 @@
 [project]
 name = "task-tracker-api"
 version = "0.1.0"
-description = "Add your description here"
+description = "REST API for a task tracker: FastAPI, async SQLAlchemy, PostgreSQL, JWT auth, roles and rate limiting"
 readme = "README.md"
 authors = [{ name = "Evgeniy Kovrukov" }]
 requires-python = ">=3.14"
