@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from task_tracker_api.db import get_session
 from task_tracker_api.errors import ForbiddenError, InvalidCredentialsError
+from task_tracker_api.health import Probe, check_postgres
 from task_tracker_api.models import ErrorResponse, Role, User, normalize_email
 from task_tracker_api.ratelimit import RateLimiter, RateLimits, get_rate_limiter, get_rate_limits
 from task_tracker_api.security import decode_access_token
@@ -48,12 +49,28 @@ RATE_LIMITED_RESPONSE: dict[int | str, dict[str, object]] = {
     }
 }
 
+# Лише для ендпоінтів із fail-closed (логін, реєстрація): сховище лічильників недоступне
+UNAVAILABLE_RESPONSE: dict[int | str, dict[str, object]] = {
+    503: {
+        "model": ErrorResponse,
+        "description": "Тимчасово недоступний захист від перебору (збій сховища лічильників).",
+    }
+}
+
 FORBIDDEN_RESPONSE: dict[int | str, dict[str, object]] = {
     403: {"model": ErrorResponse, "description": "Недостатньо прав (потрібна роль admin)."}
 }
 
 LimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 LimitsDep = Annotated[RateLimits, Depends(get_rate_limits)]
+
+
+def get_postgres_probe() -> Probe:
+    """Проба Postgres для /health. Залежністю, щоб тести без бази підміняли її."""
+    return check_postgres
+
+
+PostgresProbeDep = Annotated[Probe, Depends(get_postgres_probe)]
 
 
 def client_ip(request: Request) -> str:
@@ -70,7 +87,7 @@ def _digest(value: str) -> str:
 
 async def limit_register(request: Request, limiter: LimiterDep, limits: LimitsDep) -> None:
     """Реєстрація: за IP. Залежність виконується ДО тіла ендпоінта, тобто до хешування пароля."""
-    await limiter.hit(limits.register, "register", client_ip(request))
+    await limiter.hit(limits.register, "register", client_ip(request))  # fail-closed
 
 
 async def limit_login(
@@ -119,7 +136,9 @@ async def get_current_user(
     if token is None:
         raise InvalidCredentialsError
     user_id = decode_access_token(token)
-    await limiter.hit(limits.default, "user", str(user_id))
+    # fail-open: це ліміт доступності, не безпеки (дані й так відфільтровані за owner_id).
+    # Недоступний Redis не повинен робити недоступним увесь застосунок
+    await limiter.hit(limits.default, "user", str(user_id), fail_open=True)
     user = await repo.get_by_id(user_id)
     if user is None or not user.is_active:
         raise InvalidCredentialsError

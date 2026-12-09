@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from typing import Annotated
@@ -13,6 +14,8 @@ from task_tracker_api.deps import (
     RATE_LIMITED_RESPONSE,
     UNAUTHORIZED_RESPONSE,
     CurrentUser,
+    LimiterDep,
+    PostgresProbeDep,
     SessionDep,
 )
 from task_tracker_api.errors import (
@@ -21,7 +24,9 @@ from task_tracker_api.errors import (
     InvalidCredentialsError,
     NotFoundError,
     RateLimitedError,
+    RateLimiterUnavailableError,
 )
+from task_tracker_api.health import HealthResponse, overall
 from task_tracker_api.models import Task, TaskCreate, TaskUpdate
 from task_tracker_api.repository import PostgresTaskRepository, TaskRepository
 from task_tracker_api.routers import admin, auth, users
@@ -118,14 +123,35 @@ async def rate_limited_handler(request: Request, exc: RateLimitedError) -> JSONR
     )
 
 
+@app.exception_handler(RateLimiterUnavailableError)
+async def rate_limiter_unavailable_handler(
+    request: Request, exc: RateLimiterUnavailableError
+) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
 @app.exception_handler(EmailAlreadyExistsError)
 async def email_exists_handler(request: Request, exc: EmailAlreadyExistsError) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+@app.get(
+    "/health",
+    response_model=HealthResponse,
+    responses={503: {"model": HealthResponse, "description": "Postgres недоступний."}},
+)
+async def health(postgres_probe: PostgresProbeDep, limiter: LimiterDep) -> JSONResponse:
+    """200 ok/degraded; 503 лише коли лежить Postgres.
+
+    Redis не робить екземпляр «хворим»: для більшості ендпоінтів ліміт fail-open, а 503 тут
+    вивів би з ротації всі репліки через допоміжний сервіс. Про збій Redis кажуть
+    status=degraded і лог. Без токена й без ліміту: це проба для балансувальника.
+    """
+    postgres, redis = await asyncio.gather(postgres_probe(), limiter.healthy())
+    result = overall(postgres, redis)
+    return JSONResponse(
+        status_code=200 if postgres else 503, content=result.model_dump(mode="json")
+    )
 
 
 @app.get("/tasks", responses=TASK_RESPONSES)

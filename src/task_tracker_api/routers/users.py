@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, status
 from task_tracker_api.deps import (
     RATE_LIMITED_RESPONSE,
     UNAUTHORIZED_RESPONSE,
+    UNAVAILABLE_RESPONSE,
     CurrentUser,
     UserRepoDep,
     limit_register,
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/users", tags=["users"])
     status_code=status.HTTP_201_CREATED,
     response_model=User,
     dependencies=[Depends(limit_register)],
-    responses=RATE_LIMITED_RESPONSE,
+    responses=RATE_LIMITED_RESPONSE | UNAVAILABLE_RESPONSE,
 )
 async def register_user(payload: UserCreate, repo: UserRepoDep) -> User:
     hashed = await hash_password(payload.password.get_secret_value())

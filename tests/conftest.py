@@ -9,16 +9,23 @@ os.environ["JWT_SECRET"] = "test-only-secret-not-for-production-use-0123456789"
 for _name in ("LOGIN", "LOGIN_IP", "REGISTER", "DEFAULT"):
     os.environ[f"RATE_LIMIT_{_name}"] = "1000000/minute"
 
+# Лічильники тестів живуть у пам'яті процесу, а не в Redis із .env розробника: інакше тести
+# писали б у спільне сховище і стан тік би між прогонами. Redis перевіряють окремі тести.
+os.environ["RATE_LIMIT_STORAGE_URI"] = "async+memory://"
+
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
+import coredis
 import limits.aio.storage.memory as limits_memory
 import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
+from dotenv import dotenv_values
 from fake_clock import FakeClock
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
@@ -37,7 +44,7 @@ from sqlalchemy.pool import NullPool
 
 from task_tracker_api import db, ratelimit
 from task_tracker_api.api import app, get_repository
-from task_tracker_api.deps import get_current_user
+from task_tracker_api.deps import get_current_user, get_postgres_probe
 from task_tracker_api.models import Role, User
 from task_tracker_api.ratelimit import RateLimiter, RateLimits, get_rate_limiter, get_rate_limits
 from task_tracker_api.repository import InMemoryTaskRepository
@@ -67,11 +74,17 @@ TEST_USER = User(
 )
 
 
+async def _postgres_always_up() -> bool:
+    """TestClient не ходить у базу (інший цикл подій); справжню пробу бачать pg_client-тести."""
+    return True
+
+
 @pytest.fixture
 def client(repo: InMemoryTaskRepository) -> Iterator[TestClient]:
     """TestClient з in-memory сховищем і підміненим get_current_user (власник TEST_USER)."""
     app.dependency_overrides[get_repository] = lambda: repo
     app.dependency_overrides[get_current_user] = lambda: TEST_USER
+    app.dependency_overrides[get_postgres_probe] = lambda: _postgres_always_up
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()
@@ -225,12 +238,17 @@ RateLimitConfig = Callable[..., None]
 
 
 @pytest.fixture
-def rate_limit_config() -> Iterator[RateLimitConfig]:
+def rate_limit_config(
+    limiter_storage_uri: str, request: pytest.FixtureRequest
+) -> Iterator[RateLimitConfig]:
     """Підміняє ліміти й сховище лічильників (свіже на кожен тест).
 
     Без виклику діють щедрі ліміти з env (див. початок файлу). Викликати ПІСЛЯ підготовки
     користувачів і токенів, щоб підготовка не споживала тісні ліміти.
     """
+
+    if "fake_clock" in request.fixturenames:
+        request.getfixturevalue("fake_clock")  # час підміняємо ДО створення обмежувача
 
     def apply(
         *,
@@ -245,13 +263,75 @@ def rate_limit_config() -> Iterator[RateLimitConfig]:
             register=parse(register),
             default=parse(default),
         )
-        limiter = RateLimiter("async+memory://")
+        limiter = RateLimiter(limiter_storage_uri)
         app.dependency_overrides[get_rate_limits] = lambda: limits
         app.dependency_overrides[get_rate_limiter] = lambda: limiter
 
     yield apply
     app.dependency_overrides.pop(get_rate_limits, None)
     app.dependency_overrides.pop(get_rate_limiter, None)
+
+
+# --- Сховище лічильників: пам'ять і справжній Redis ---------------------------------------
+
+# Окрема база Redis лише для тестів: розробницькі дані (db 0) не чіпаємо. FLUSHDB дозволено
+# тільки для цього номера (див. _flush_test_redis).
+TEST_REDIS_DB = 15
+STORAGES = ("memory", "redis")
+
+
+def _test_redis_uri() -> str:
+    """TEST_REDIS_URI із середовища, інакше localhost і REDIS_PORT із .env (як у compose)."""
+    explicit = os.environ.get("TEST_REDIS_URI")
+    if explicit:
+        return explicit
+    port = dotenv_values(Path(__file__).parent.parent / ".env").get("REDIS_PORT") or "6379"
+    return f"async+redis://localhost:{port}/{TEST_REDIS_DB}"
+
+
+def _flush_test_redis(uri: str) -> None:
+    """Очищає базу тестового Redis. Відмовляється чіпати будь-яку базу, крім TEST_REDIS_DB.
+
+    Окремий потік із власним циклом подій: фікстура синхронна, а цикл тестів не чіпаємо.
+    """
+    assert uri.rstrip("/").endswith(f"/{TEST_REDIS_DB}"), f"FLUSHDB лише для db {TEST_REDIS_DB}"
+
+    async def flush() -> None:
+        client = coredis.Redis.from_url(uri.removeprefix("async+"))
+        try:
+            await client.flushdb()
+        finally:
+            client.connection_pool.disconnect()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(asyncio.run, flush()).result(timeout=5)
+
+
+def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
+    """Тести з обмежувачем ганяємо на пам'яті й на Redis. Крім тих, що беруть fake_clock:
+    підміна часу діє лише на сховище в пам'яті (на Redis не перевірено), тож вони лише на ній."""
+    if "limiter_storage_uri" in metafunc.fixturenames:
+        storages = STORAGES[:1] if "fake_clock" in metafunc.fixturenames else STORAGES
+        metafunc.parametrize("limiter_storage_uri", storages, indirect=True)
+
+
+@pytest.fixture
+def limiter_storage_uri(request: pytest.FixtureRequest) -> Iterator[str]:
+    """URI сховища лічильників для цього тесту. Для Redis база очищається до й після тесту;
+    якщо Redis не запущено, тест падає із зрозумілою причиною (як і без Postgres)."""
+    if request.param == "memory":
+        yield "async+memory://"
+        return
+    uri = _test_redis_uri()
+    try:
+        _flush_test_redis(uri)
+    except Exception as exc:
+        pytest.fail(f"Redis недоступний ({type(exc).__name__}): docker compose up -d redis")
+    yield uri
+    # KEEP_TEST_REDIS=1: лишити дані останнього тесту в db 15, щоб подивитись їх redis-cli
+    # (перед кожним наступним тестом база все одно очищається). Лише для ручного огляду.
+    if not os.environ.get("KEEP_TEST_REDIS"):
+        _flush_test_redis(uri)
 
 
 ClientFrom = Callable[[str], AsyncClient]

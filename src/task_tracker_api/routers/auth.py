@@ -6,6 +6,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from task_tracker_api.deps import (
     RATE_LIMITED_RESPONSE,
     UNAUTHORIZED_RESPONSE,
+    UNAVAILABLE_RESPONSE,
     UserRepoDep,
     limit_login,
 )
@@ -20,7 +21,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     "/token",
     response_model=Token,
     dependencies=[Depends(limit_login)],
-    responses=UNAUTHORIZED_RESPONSE | RATE_LIMITED_RESPONSE,
+    responses=UNAUTHORIZED_RESPONSE | RATE_LIMITED_RESPONSE | UNAVAILABLE_RESPONSE,
 )
 async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], repo: UserRepoDep) -> Token:
     """Логін за стандартною формою OAuth2 (поле username містить email)."""

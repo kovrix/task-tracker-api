@@ -8,9 +8,12 @@ from task_tracker_api.settings import Settings
 
 
 @pytest.fixture
-def limiter(fake_clock: FakeClock) -> RateLimiter:
-    """Свіже порожнє сховище на тест, і час під контролем тесту (fake_clock)."""
-    return RateLimiter("async+memory://")
+def limiter(limiter_storage_uri: str, request: pytest.FixtureRequest) -> RateLimiter:
+    """Свіже порожнє сховище на тест: пам'ять і Redis. Тести, що просять fake_clock,
+    йдуть лише на пам'ять (див. pytest_generate_tests); годинник підміняємо до створення."""
+    if "fake_clock" in request.fixturenames:
+        request.getfixturevalue("fake_clock")
+    return RateLimiter(limiter_storage_uri)
 
 
 @pytest.mark.parametrize("attempts", [1, 3, 10])

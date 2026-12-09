@@ -42,3 +42,11 @@ class RateLimitedError(AppError):
         # Retry-After у секундах цілим числом (RFC 9110); 0 означало б «повторюйте негайно»
         self.retry_after: int = max(1, math.ceil(retry_after))
         super().__init__("Too many requests")
+
+
+class RateLimiterUnavailableError(AppError):
+    """Сховище лічильників недоступне, а ендпоінт вимагає fail-closed. Це 503, не 500:
+    збій тимчасовий і не з вини клієнта. Деталі (адреса Redis тощо) лише в лозі."""
+
+    def __init__(self) -> None:
+        super().__init__("Service temporarily unavailable")
