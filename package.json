@@ -6,6 +6,7 @@
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "db:psql": "docker compose exec db psql -U tracker -d tracker",
+    "worker": "uv run arq task_tracker_api.worker.WorkerSettings",
     "migrate": "uv run alembic upgrade head",
     "test": "uv run pytest",
     "lint": "uv run ruff check .",

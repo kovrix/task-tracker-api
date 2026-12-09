@@ -1,6 +1,7 @@
 from functools import lru_cache
 from typing import Annotated
 
+from arq.connections import RedisSettings
 from limits import parse_many
 from limits.aio.storage import Storage as AsyncStorage
 from limits.errors import ConfigurationError
@@ -39,6 +40,15 @@ def _validate_storage_uri(value: str) -> str:
     return value
 
 
+def _validate_redis_dsn(value: str) -> str:
+    """Недійсна адреса черги має зупиняти старт, а не першу реєстрацію (з'єднання не відкриває)."""
+    try:
+        RedisSettings.from_dsn(value)
+    except Exception as exc:  # arq/redis-py кидають різні типи на різні дефекти адреси
+        raise ValueError(f"недійсний queue_redis_url: {exc}") from exc
+    return value
+
+
 RateLimit = Annotated[str, AfterValidator(_validate_rate_limit)]
 
 
@@ -71,6 +81,21 @@ class Settings(BaseSettings):
     rate_limit_login_ip: RateLimit = "20/minute"  # на IP загалом: spraying по багатьох email
     rate_limit_register: RateLimit = "3/minute"
     rate_limit_default: RateLimit = "60/minute"  # решта захищених ендпоінтів, на id користувача
+
+    # Черга фонових задач (arq). Окрема база Redis (/1), а не /0 з лічильниками: очищення
+    # однієї не зачіпає іншу. Воркер: uv run arq task_tracker_api.worker.WorkerSettings
+    queue_redis_url: Annotated[str, AfterValidator(_validate_redis_dsn)] = (
+        "redis://localhost:6379/1"
+    )
+    # ЛИШЕ для експериментів: фейковий поштовий клієнт кидає тимчасову помилку на перших N
+    # спробах кожного листа (0 = ніколи). Показує ретраї воркера: наприклад, 2 дає два збої й
+    # успіх на третій спробі.
+    mail_fake_failures: int = Field(default=0, ge=0)
+
+    def queue_redis_settings(self) -> RedisSettings:
+        """Параметри Redis для arq з queue_redis_url. Єдине місце, де адреса розбирається:
+        її беруть і lifespan API (пул для постановки), і воркер. Щоразу новий об'єкт."""
+        return RedisSettings.from_dsn(self.queue_redis_url)
 
 
 @lru_cache

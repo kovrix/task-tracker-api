@@ -45,6 +45,7 @@ from sqlalchemy.pool import NullPool
 from task_tracker_api import db, ratelimit
 from task_tracker_api.api import app, get_repository
 from task_tracker_api.deps import get_current_user, get_postgres_probe
+from task_tracker_api.jobs import get_task_queue
 from task_tracker_api.models import Role, User
 from task_tracker_api.ratelimit import RateLimiter, RateLimits, get_rate_limiter, get_rate_limits
 from task_tracker_api.repository import InMemoryTaskRepository
@@ -56,6 +57,29 @@ DATABASE_URL = make_url(get_settings().database_url.get_secret_value())
 TEST_DATABASE_URL = DATABASE_URL.set(database=TEST_DB_NAME)
 # CREATE/DROP DATABASE не можна виконати з бази, яку видаляємо, тож заходимо в службову
 ADMIN_DATABASE_URL = DATABASE_URL.set(database="postgres")
+
+
+class RecordingQueue:
+    """Підміна черги в тестах: нічого не ставить у Redis, лише запам'ятовує user_id."""
+
+    def __init__(self) -> None:
+        self.enqueued: list[int] = []
+
+    async def enqueue_welcome_email(self, user_id: int) -> None:
+        self.enqueued.append(user_id)
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def task_queue() -> Iterator[RecordingQueue]:
+    """Реєстрація ставить вітальний лист у чергу: без підміни кожен тест із POST /users писав
+    би у Redis розробника. Тести, що перевіряють справжню чергу, підміняють її самі."""
+    queue = RecordingQueue()
+    app.dependency_overrides[get_task_queue] = lambda: queue
+    yield queue
+    app.dependency_overrides.pop(get_task_queue, None)
 
 
 @pytest.fixture
@@ -274,9 +298,11 @@ def rate_limit_config(
 
 # --- Сховище лічильників: пам'ять і справжній Redis ---------------------------------------
 
-# Окрема база Redis лише для тестів: розробницькі дані (db 0) не чіпаємо. FLUSHDB дозволено
-# тільки для цього номера (див. _flush_test_redis).
-TEST_REDIS_DB = 15
+# Окремі бази Redis лише для тестів: розробницькі дані (db 0 лічильники, db 1 черга) не
+# чіпаємо. FLUSHDB дозволено тільки для цих номерів (див. _flush_test_redis).
+TEST_REDIS_DB = 15  # лічильники обмежувача
+TEST_QUEUE_DB = 14  # черга задач
+TEST_DBS = {TEST_REDIS_DB, TEST_QUEUE_DB}
 STORAGES = ("memory", "redis")
 
 
@@ -289,12 +315,19 @@ def _test_redis_uri() -> str:
     return f"async+redis://localhost:{port}/{TEST_REDIS_DB}"
 
 
+def _test_queue_url() -> str:
+    """Та сама адреса Redis, що для лічильників, але db 14 і схема redis:// (arq)."""
+    base = _test_redis_uri().removeprefix("async+").rsplit("/", 1)[0]
+    return f"{base}/{TEST_QUEUE_DB}"
+
+
 def _flush_test_redis(uri: str) -> None:
-    """Очищає базу тестового Redis. Відмовляється чіпати будь-яку базу, крім TEST_REDIS_DB.
+    """Очищає базу тестового Redis. Відмовляється чіпати будь-яку базу, крім тестових.
 
     Окремий потік із власним циклом подій: фікстура синхронна, а цикл тестів не чіпаємо.
     """
-    assert uri.rstrip("/").endswith(f"/{TEST_REDIS_DB}"), f"FLUSHDB лише для db {TEST_REDIS_DB}"
+    db = int(uri.rstrip("/").rsplit("/", 1)[1])
+    assert db in TEST_DBS, f"FLUSHDB лише для тестових баз {sorted(TEST_DBS)}, не для db {db}"
 
     async def flush() -> None:
         client = coredis.Redis.from_url(uri.removeprefix("async+"))
@@ -332,6 +365,19 @@ def limiter_storage_uri(request: pytest.FixtureRequest) -> Iterator[str]:
     # (перед кожним наступним тестом база все одно очищається). Лише для ручного огляду.
     if not os.environ.get("KEEP_TEST_REDIS"):
         _flush_test_redis(uri)
+
+
+@pytest.fixture
+def queue_redis_url() -> Iterator[str]:
+    """Адреса порожньої тестової бази Redis (db 14) для справжньої черги; чиститься до й після.
+    Redis не запущено: тест падає (як і з лічильниками)."""
+    url = _test_queue_url()
+    try:
+        _flush_test_redis(url)
+    except Exception as exc:
+        pytest.fail(f"Redis недоступний ({type(exc).__name__}): docker compose up -d redis")
+    yield url
+    _flush_test_redis(url)
 
 
 ClientFrom = Callable[[str], AsyncClient]
@@ -374,3 +420,20 @@ def fake_clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
     monkeypatch.setattr(limits_memory, "time", clock)
     monkeypatch.setattr(ratelimit, "time", clock)
     return clock
+
+
+@pytest_asyncio.fixture
+async def committing_session_factory(
+    test_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Сесії зі СПРАВЖНІМИ комітами, кожна на власному з'єднанні (NullPool).
+
+    Інші фікстури (patched_session_local) ділять одне з'єднання через SAVEPOINT, тож у них
+    «інша транзакція» бачить усе одразу: гонку з комітом на них не відтворити. Тут кожна сесія
+    окрема, і незакомічені дані справді невидимі іншим. Після тесту користувачі видаляються.
+    """
+    factory = async_sessionmaker(test_engine, expire_on_commit=False)
+    monkeypatch.setattr(db, "SessionLocal", factory)
+    yield factory
+    async with test_engine.begin() as conn:
+        await conn.execute(text("DELETE FROM users"))  # tasks прибирає ON DELETE CASCADE

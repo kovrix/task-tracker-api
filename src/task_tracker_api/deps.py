@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from task_tracker_api.db import get_session
 from task_tracker_api.errors import ForbiddenError, InvalidCredentialsError
 from task_tracker_api.health import Probe, check_postgres
+from task_tracker_api.jobs import TaskQueue, get_task_queue
 from task_tracker_api.models import ErrorResponse, Role, User, normalize_email
 from task_tracker_api.ratelimit import RateLimiter, RateLimits, get_rate_limiter, get_rate_limits
 from task_tracker_api.security import decode_access_token
@@ -63,6 +64,7 @@ FORBIDDEN_RESPONSE: dict[int | str, dict[str, object]] = {
 
 LimiterDep = Annotated[RateLimiter, Depends(get_rate_limiter)]
 LimitsDep = Annotated[RateLimits, Depends(get_rate_limits)]
+TaskQueueDep = Annotated[TaskQueue, Depends(get_task_queue)]
 
 
 def get_postgres_probe() -> Probe:

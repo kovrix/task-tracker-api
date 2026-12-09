@@ -102,6 +102,8 @@ class UserInDB(_UserFields):
     model_config = ConfigDict(from_attributes=True)
 
     hashed_password: str = Field(repr=False)
+    # Внутрішнє: коли надіслано вітальний лист (None = ще ні). У User (відповідь API) цього нема
+    welcome_email_sent_at: datetime | None = None
 
 
 class Token(BaseModel):

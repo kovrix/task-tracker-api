@@ -10,6 +10,15 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+  # Redis тут НЕ джерело правди. На відміну від Postgres (том pgdata), дані лежать у шарі
+  # контейнера, а не в томі, і AOF вимкнено: `docker compose down` чи пересоздання контейнера
+  # (up --force-recreate, нова версія образу) стирає все, зокрема непрочитані задачі черги.
+  # stop/start дані зберігають (знімок RDB при зупинці), але аварійне падіння губить зміни
+  # після останнього знімка. Для лічильників ліміту (живуть хвилину) і вітального листа
+  # (можна поставити знову) це допустимо. Критичні задачі так не тримати: потрібні том і AOF,
+  #   volumes: [redisdata:/data]   command: redis-server --appendonly yes
+  # (і appendfsync always або everysec залежно від того, скільки втрати терпимо), або інша
+  # черга, де задачі в самій базі (transactional outbox).
   redis:
     image: redis:8
     ports:

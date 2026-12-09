@@ -67,6 +67,11 @@ class UserRow(Base):
     # завжди USER; зробити адміном можна лише вручну (див. міграцію add users role).
     role: Mapped[str] = mapped_column(String(20), server_default=Role.USER.value)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # NULL: вітальний лист ще не надіслано. Стан ідемпотентності задачі send_welcome_email:
+    # живе в базі, а не в Redis, бо має пережити очищення черги й перезапуски.
+    welcome_email_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 engine = create_async_engine(get_settings().database_url.get_secret_value())

@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -27,6 +29,7 @@ from task_tracker_api.errors import (
     RateLimiterUnavailableError,
 )
 from task_tracker_api.health import HealthResponse, overall
+from task_tracker_api.jobs import TaskQueue
 from task_tracker_api.models import Task, TaskCreate, TaskUpdate
 from task_tracker_api.repository import PostgresTaskRepository, TaskRepository
 from task_tracker_api.routers import admin, auth, users
@@ -37,7 +40,21 @@ settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(levelname)-9s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Task Tracker API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    """Пул черги відкривається на старті й закривається при зупинці (ендпоінти беруть його
+    залежністю get_task_queue). Недоступний Redis старт не зупиняє: див. TaskQueue.connect."""
+    queue = TaskQueue(get_settings().queue_redis_settings())
+    await queue.connect()
+    app.state.task_queue = queue
+    try:
+        yield
+    finally:
+        await queue.close()
+
+
+app = FastAPI(title="Task Tracker API", lifespan=lifespan)
 app.include_router(admin.router)
 app.include_router(auth.router)
 app.include_router(users.router)

@@ -30,6 +30,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RATE_LIMIT_LOGIN_IP",
         "RATE_LIMIT_REGISTER",
         "RATE_LIMIT_DEFAULT",
+        "QUEUE_REDIS_URL",
+        "MAIL_FAKE_FAILURES",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -254,3 +256,43 @@ def test_application_import_fails_on_invalid_limit(
     assert name.lower() in result.stderr
     # Єдина причина падіння: лише ця помилка валідації
     assert "1 validation error" in result.stderr
+
+
+# --- Черга задач і фейкова пошта ---
+
+
+@pytest.mark.usefixtures("required_env")
+def test_queue_defaults() -> None:
+    settings = make_settings()
+
+    # Окрема база (/1): очищення лічильників (/0) не зачіпає чергу
+    assert settings.queue_redis_url == "redis://localhost:6379/1"
+    assert settings.mail_fake_failures == 0
+
+
+@pytest.mark.usefixtures("required_env")
+def test_queue_url_and_fake_failures_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QUEUE_REDIS_URL", "redis://redis.internal:6380/3")
+    monkeypatch.setenv("MAIL_FAKE_FAILURES", "2")
+
+    settings = make_settings()
+
+    assert settings.queue_redis_url == "redis://redis.internal:6380/3"
+    assert settings.mail_fake_failures == 2
+
+
+@pytest.mark.usefixtures("required_env")
+@pytest.mark.parametrize("value", ["http://localhost:6379/1", "not a url", ""])
+def test_invalid_queue_url_fails_at_startup(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("QUEUE_REDIS_URL", value)
+
+    with pytest.raises(ValidationError, match="queue_redis_url"):
+        make_settings()
+
+
+@pytest.mark.usefixtures("required_env")
+def test_negative_fake_failures_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAIL_FAKE_FAILURES", "-1")
+
+    with pytest.raises(ValidationError, match="mail_fake_failures"):
+        make_settings()

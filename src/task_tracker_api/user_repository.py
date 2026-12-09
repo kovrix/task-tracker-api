@@ -1,6 +1,6 @@
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,11 @@ class UserRepository(Protocol):
 
     async def add(self, email: str, hashed_password: str) -> UserInDB:
         """Raises EmailAlreadyExistsError, якщо email зайнятий."""
+        ...
+
+    async def mark_welcome_email_sent(self, user_id: int) -> bool:
+        """Фіксує, що вітальний лист надіслано. True, лише якщо мітку поставив САМЕ цей виклик;
+        False, якщо вона вже стояла або користувача немає."""
         ...
 
 
@@ -77,3 +82,16 @@ class PostgresUserRepository:
             raise
         await self._session.refresh(row)
         return UserInDB.model_validate(row, from_attributes=True)
+
+    async def mark_welcome_email_sent(self, user_id: int) -> bool:
+        # Умова IS NULL в самому UPDATE: перевірка й запис одним атомарним запитом, без
+        # «прочитати, потім записати». Паралельні виклики: мітку ставить рівно один.
+        if not 0 < user_id <= MAX_ID:
+            return False
+        result = await self._session.execute(
+            update(UserRow)
+            .where(UserRow.id == user_id, UserRow.welcome_email_sent_at.is_(None))
+            .values(welcome_email_sent_at=func.now())
+            .returning(UserRow.id)
+        )
+        return result.scalar_one_or_none() is not None
