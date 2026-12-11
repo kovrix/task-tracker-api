@@ -16,6 +16,7 @@ REST API для трекера задач: FastAPI, асинхронний SQLAl
 - [Фонові задачі](#фонові-задачі)
 - [Docker](#docker)
 - [Тести та якість коду](#тести-та-якість-коду)
+- [CI](#ci)
 - [Ключові рішення й компроміси](#ключові-рішення-й-компроміси)
 - [Структура проєкту](#структура-проєкту)
 - [Обмеження](#обмеження)
@@ -42,6 +43,7 @@ REST API для трекера задач: FastAPI, асинхронний SQLAl
 | Черга | arq на Redis 8, JSON-серіалізація |
 | Якість | pytest (+ pytest-asyncio, pytest-cov), ruff, pyright (strict) |
 | Контейнери | Docker, Docker Compose (профілі, healthcheck) |
+| CI | GitHub Actions: lint, типи, тести з Postgres і Redis, збірка образу |
 
 ## Швидкий старт
 
@@ -284,6 +286,49 @@ uv run alembic check                             # моделі збігають
 - ідемпотентність і ретраї воркера, зокрема падіння між відправленням і міткою;
 - ліміти з керованим годинником (`fake_clock`), без `sleep(60)`.
 
+## CI
+
+Перевірки запускає GitHub Actions: [`.github/workflows/ci.yaml`](.github/workflows/ci.yaml).
+
+**Коли:** на кожен `push` у `main` і на кожен pull request. Новий пуш у ту саму гілку PR скасовує застарілий запуск (запуски на `main` не скасовуються). Токен workflow має лише право читати код (`permissions: contents: read`).
+
+Чотири незалежні джоби виконуються паралельно:
+
+| Джоб | Що перевіряє |
+|---|---|
+| `lint` | `ruff check` і `ruff format --check` |
+| `typecheck` | `pyright` у strict-режимі |
+| `test` | `pytest --cov` на справжніх Postgres 17 і Redis 8 (сервіси з healthcheck); падає, якщо покриття нижче порога `fail_under = 80` із `pyproject.toml` |
+| `docker` | збирає образ без пушу й перевіряє, що `/app/.env` у ньому немає |
+
+Деталі:
+
+- **Залежності:** `uv sync --locked`. Якщо `uv.lock` розійшовся з `pyproject.toml`, збірка падає.
+- **База для тестів:** `.env` у CI немає, тож `DATABASE_URL` складається зі змінних репозиторію. Пароль у файл не записано. Налаштувати один раз:
+
+  ```bash
+  gh secret set POSTGRES_PASSWORD     # будь-яке значення без спецсимволів, напр. openssl rand -hex 16
+  gh variable set POSTGRES_USER
+  gh variable set POSTGRES_DB
+  ```
+
+  (або в інтерфейсі: Settings → Secrets and variables → Actions). Значення не мусять збігатися з локальним `.env`: база в CI одноразова.
+- **Pull request із форка** не отримує секретів, тож на ньому `test` не стартує. Для власних гілок це не стосується.
+- **Кеші:** `setup-uv` кешує завантаження пакетів; джоб `docker` використовує кеш шарів GitHub Actions (`type=gha`, `mode=max`: без `max` у кеш не потрапив би дорогий шар із бібліотеками, бо він у builder-етапі). Перший запуск холодний. Кеш розподілений за гілками: запуск на `main` «засіває» його для наступних PR.
+- **Версії дій** закріплені в самому файлі.
+
+Те саме локально (потрібні запущені `db` і `redis`, `npm run db:up`):
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run pyright
+uv run pytest --cov                              # з порогом покриття з pyproject.toml
+docker build -t task-tracker-api:ci . \
+  && docker run --rm --entrypoint sh task-tracker-api:ci -c 'test ! -e /app/.env'
+```
+
+Чого CI не робить: не публікує образ і не деплоїть, не запускає `alembic check`. Обов'язковість перевірок перед злиттям (захист гілки `main`) налаштовується в Settings репозиторію, а не цим файлом.
+
 ## Ключові рішення й компроміси
 
 | Рішення | Чому | Ціна |
@@ -323,6 +368,7 @@ tests/                тести
 scratch/              навчальні експерименти (N+1, час хешування тощо), не частина застосунку
 Dockerfile            багатоетапна збірка
 docker-compose.yml    db, redis, migrate, api, worker
+.github/workflows/    CI: lint, typecheck, test, docker
 ```
 
 ### Команди
@@ -348,5 +394,5 @@ docker-compose.yml    db, redis, migrate, api, worker
 - **Токени не відкликаються** і без refresh-токенів; токен лежить на клієнті.
 - **Вітальний лист може бути втрачений**, якщо Redis недоступний у момент реєстрації (див. [Docker](#docker)).
 - **Адмін призначається лише через SQL.**
-- **CI нема:** перевірки (`pytest`, `ruff`, `pyright`, `alembic check`) запускаються вручну.
+- **CI без деплою й без `alembic check`:** [CI](#ci) перевіряє стиль, типи, тести й збірку образу, але не публікує образ, не розгортає застосунок і не звіряє моделі з міграціями (`alembic check` запускається вручну).
 - **Фронтенд** живе в окремому проєкті (`task-tracker-web`, Vite + React); CORS за замовчуванням дозволяє `http://localhost:5173`.
