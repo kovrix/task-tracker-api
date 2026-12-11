@@ -5,7 +5,7 @@
     "dev": "uv run fastapi dev",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "db:psql": "docker compose exec db psql -U tracker -d tracker",
+    "db:psql": "docker compose exec db sh -c 'exec psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" \"$@\"' sh",
     "db:dump": "umask 077 && mkdir -p backups && docker compose exec -T db sh -c 'pg_dump -U \"$POSTGRES_USER\" -Fc \"$POSTGRES_DB\"' > backups/$(date +%Y%m%d-%H%M%S).dump",
     "db:restore": "docker compose exec -T db sh -c 'pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --clean --if-exists --no-owner' <",
     "stack:up": "docker compose --profile app up -d --build",
