@@ -24,7 +24,7 @@ class SentMail:
     idempotency_key: str
 
 
-def _mask(email: str) -> str:
+def _mask( email:str )->str:
     """a***@example.com: адреса в логах не відкритим текстом (це персональні дані)."""
     local, _, domain = email.partition("@")
     return f"{local[:1]}***@{domain}"
