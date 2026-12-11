@@ -13,3 +13,7 @@ wheels/
 .env
 .env.*
 !.env.example
+
+# Дампи бази: містять email і хеші паролів
+backups/
+*.dump

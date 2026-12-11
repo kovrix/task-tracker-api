@@ -1,3 +1,12 @@
+x-app: &app
+  build: .
+  image: task-tracker-api:compose
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    QUEUE_REDIS_URL: redis://redis:6379/1
+    RATE_LIMIT_STORAGE_URI: async+redis://redis:6379/0
+
 services:
   db:
     image: postgres:17
@@ -9,20 +18,80 @@ services:
       - "${POSTGRES_PORT:?задайте у .env}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
-  # Redis тут НЕ джерело правди. На відміну від Postgres (том pgdata), дані лежать у шарі
-  # контейнера, а не в томі, і AOF вимкнено: `docker compose down` чи пересоздання контейнера
-  # (up --force-recreate, нова версія образу) стирає все, зокрема непрочитані задачі черги.
-  # stop/start дані зберігають (знімок RDB при зупинці), але аварійне падіння губить зміни
-  # після останнього знімка. Для лічильників ліміту (живуть хвилину) і вітального листа
-  # (можна поставити знову) це допустимо. Критичні задачі так не тримати: потрібні том і AOF,
-  #   volumes: [redisdata:/data]   command: redis-server --appendonly yes
-  # (і appendfsync always або everysec залежно від того, скільки втрати терпимо), або інша
-  # черга, де задачі в самій базі (transactional outbox).
+  # Том redisdata і AOF (--appendonly yes): у черзі лежать справжні задачі, і вони мають
+  # переживати пересоздання контейнера (down/up, нова версія образу). Без тому дані жили б у
+  # шарі контейнера й зникали разом із ним. Межа надійності: типовий appendfsync everysec,
+  # тож при аварії можна втратити до секунди записів. Redis усе одно не джерело правди:
+  # для критичних подій (оплата, рахунок) потрібен transactional outbox у Postgres.
+  # Побічно том зберігає й лічильники ліміту; це дрібниця, вони самі спливають за хвилину.
   redis:
     image: redis:8
+    command: redis-server --appendonly yes
     ports:
       - "${REDIS_PORT:?задайте у .env}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    <<: *app
+    profiles: [app]
+    command: alembic upgrade head
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    profiles: [app]
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request as u; u.urlopen('http://localhost:8000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    profiles: [app]
+    command: arq task_tracker_api.worker.WorkerSettings
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
   pgdata:
+  redisdata:
