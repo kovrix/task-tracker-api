@@ -15,7 +15,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?задайте у .env}
       POSTGRES_DB: ${POSTGRES_DB:?задайте у .env}
     ports:
-      - "${POSTGRES_PORT:?задайте у .env}:5432"
+      # 127.0.0.1: порт доступний лише з цієї машини, а не з мережі (кав'ярня, коворкінг).
+      # Контейнери ходять до db:5432 по внутрішній мережі й цього проброса не потребують.
+      - "127.0.0.1:${POSTGRES_PORT:?задайте у .env}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -35,7 +37,9 @@ services:
     image: redis:8
     command: redis-server --appendonly yes
     ports:
-      - "${REDIS_PORT:?задайте у .env}:6379"
+      # Лише localhost: Redis без пароля, а в черзі й лічильниках чужий запис дав би зловмиснику
+      # вплив на воркер і ліміти (через це ж ми й прибрали pickle). Див. примітку про db вище.
+      - "127.0.0.1:${REDIS_PORT:?задайте у .env}:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -57,7 +61,10 @@ services:
     <<: *app
     profiles: [app]
     ports:
-      - "8000:8000"
+      # Лише localhost: на машині розробника API не потрібен мережі. На деплої порт відкриває
+      # проксі платформи або обернений проксі (nginx, Caddy) на цьому ж хості. Якщо на VPS
+      # API має слухати назовні без проксі, замініть на "8000:8000".
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy
