@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -13,6 +14,8 @@ from task_tracker_api.models import ErrorResponse, Role, User, normalize_email
 from task_tracker_api.ratelimit import RateLimiter, RateLimits, get_rate_limiter, get_rate_limits
 from task_tracker_api.security import decode_access_token
 from task_tracker_api.user_repository import PostgresUserRepository, UserRepository
+
+logger = logging.getLogger(__name__)
 
 # Єдине місце, де оголошено залежність від сесії. Усі роутери беруть SessionDep звідси:
 # голий Depends(get_session) втратить scope="function" і гарантію нижче.
@@ -79,6 +82,14 @@ def client_ip(request: Request) -> str:
     """Адреса клієнта. За проксі це адреса проксі, доки uvicorn не налаштовано на довірені
     заголовки (--proxy-headers, --forwarded-allow-ips): X-Forwarded-For самі не читаємо,
     бо клієнт підробляє його довільно й обійшов би ліміт."""
+    # ТИМЧАСОВО: замір, яку адресу бачимо за проксі Render. Прибрати після виміру.
+    logger.warning(
+        "client_ip: client.host=%r x-forwarded-for=%r cf-connecting-ip=%r true-client-ip=%r",
+        request.client.host if request.client else None,
+        request.headers.get("x-forwarded-for"),
+        request.headers.get("cf-connecting-ip"),
+        request.headers.get("true-client-ip"),
+    )
     return request.client.host if request.client else "unknown"
 
 
