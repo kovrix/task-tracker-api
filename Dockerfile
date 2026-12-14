@@ -18,4 +18,7 @@ COPY --from=builder --chown=nonroot:nonroot /app /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 
 WORKDIR /app
 USER nonroot
-CMD ["fastapi", "run"]
+# За замовчуванням: міграції, воркер і API в одному контейнері (для платформ без окремого
+# воркера, напр. Render). У docker-compose кожен сервіс задає свою command:, тож цей CMD там
+# не діє.
+CMD ["/app/start.sh"]

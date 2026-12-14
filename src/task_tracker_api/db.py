@@ -74,7 +74,7 @@ class UserRow(Base):
     )
 
 
-engine = create_async_engine(get_settings().database_url.get_secret_value())
+engine = create_async_engine(get_settings().database_url.get_secret_value(), pool_pre_ping=True)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 
