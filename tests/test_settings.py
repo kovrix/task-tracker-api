@@ -32,6 +32,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "RATE_LIMIT_DEFAULT",
         "QUEUE_REDIS_URL",
         "MAIL_FAKE_FAILURES",
+        "CLIENT_IP_HEADER",
     ):
         monkeypatch.delenv(name, raising=False)
 

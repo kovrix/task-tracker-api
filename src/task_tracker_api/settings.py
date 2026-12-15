@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     # для HS256, коротший ключ підбирається офлайн
     jwt_secret: SecretStr = Field(min_length=32)
     access_token_expire_minutes: int = Field(default=30, gt=0)
+    # Заголовок, з якого брати IP клієнта для лімітів (за проксі, що сам його виставляє, напр.
+    # cf-connecting-ip). None: заголовки ігноруються, береться адреса TCP-з'єднання.
+    client_ip_header: str | None = None
 
     # Сховище лічильників обмеження частоти. async+memory:// живе в пам'яті ОДНОГО процесу:
     # при кількох воркерах чи репліках кожен рахує окремо, і справжній ліміт стає в рази
